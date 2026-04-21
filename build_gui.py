@@ -86,7 +86,7 @@ def main():
         '--hidden-import=gui.core',
     ])
     
-    # Exclude unnecessary modules to reduce size
+    # Exclude unnecessary modules to reduce size and avoid hook errors
     opts.extend([
         '--exclude-module=tkinter',
         '--exclude-module=matplotlib',
@@ -94,6 +94,8 @@ def main():
         '--exclude-module=pandas',
         '--exclude-module=scipy',
         '--exclude-module=PIL',
+        '--exclude-module=setuptools',
+        '--exclude-module=pkg_resources',
     ])
     
     # Collect data files if needed

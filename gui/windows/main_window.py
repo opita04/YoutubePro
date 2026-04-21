@@ -11,6 +11,7 @@ from gui.components.format_selector import FormatSelector
 from gui.components.options_panel import OptionsPanel
 from gui.components.progress_display import ProgressDisplay
 from gui.components.history_panel import HistoryPanel
+from gui.components.img_to_video_tab import ImgToVideoTab
 from gui.core.downloader import Downloader
 from gui.core.settings import Settings
 from gui.core.info_worker import InfoWorker
@@ -72,6 +73,11 @@ class MainWindow(QMainWindow):
         self.quick_1080_button.clicked.connect(lambda: self.quick_download(1080))
         quick_download_layout.addWidget(self.quick_1080_button)
         
+        self.channel_transcripts_button = QPushButton("Channel Transcripts")
+        self.channel_transcripts_button.setStyleSheet("background-color: #9C27B0; color: white; font-weight: bold; padding: 5px;")
+        self.channel_transcripts_button.clicked.connect(self.download_channel_transcripts)
+        quick_download_layout.addWidget(self.channel_transcripts_button)
+        
         quick_download_layout.addStretch()
         main_layout.addLayout(quick_download_layout)
         
@@ -126,6 +132,10 @@ class MainWindow(QMainWindow):
         
         history_tab.setLayout(history_layout)
         tab_widget.addTab(history_tab, "History")
+
+        # Img to Video tab
+        self.img_to_video_tab = ImgToVideoTab()
+        tab_widget.addTab(self.img_to_video_tab, "Img to Video")
         
         # Menu bar
         self.create_menu_bar()
@@ -235,6 +245,7 @@ class MainWindow(QMainWindow):
         self.quick_360_button.setEnabled(False)
         self.quick_720_button.setEnabled(False)
         self.quick_1080_button.setEnabled(False)
+        self.channel_transcripts_button.setEnabled(False)
         
         # Start download with error-wrapped callbacks
         def safe_progress_callback(data):
@@ -280,6 +291,7 @@ class MainWindow(QMainWindow):
             self.quick_360_button.setEnabled(True)
             self.quick_720_button.setEnabled(True)
             self.quick_1080_button.setEnabled(True)
+            self.channel_transcripts_button.setEnabled(True)
     
     def cancel_download(self):
         """Cancel the current download."""
@@ -290,9 +302,7 @@ class MainWindow(QMainWindow):
             self.quick_360_button.setEnabled(True)
             self.quick_720_button.setEnabled(True)
             self.quick_1080_button.setEnabled(True)
-            self.quick_360_button.setEnabled(True)
-            self.quick_720_button.setEnabled(True)
-            self.quick_1080_button.setEnabled(True)
+            self.channel_transcripts_button.setEnabled(True)
     
     def quick_download(self, height: int):
         """Quick download with specified resolution."""
@@ -343,6 +353,7 @@ class MainWindow(QMainWindow):
         self.quick_360_button.setEnabled(False)
         self.quick_720_button.setEnabled(False)
         self.quick_1080_button.setEnabled(False)
+        self.channel_transcripts_button.setEnabled(False)
         
         # Start download with error-wrapped callbacks
         def safe_progress_callback(data):
@@ -388,6 +399,7 @@ class MainWindow(QMainWindow):
             self.quick_360_button.setEnabled(True)
             self.quick_720_button.setEnabled(True)
             self.quick_1080_button.setEnabled(True)
+            self.channel_transcripts_button.setEnabled(True)
     
     def on_quick_download_finished(self, success: bool, message: str, height: int):
         """Handle quick download completion."""
@@ -396,6 +408,7 @@ class MainWindow(QMainWindow):
         self.quick_360_button.setEnabled(True)
         self.quick_720_button.setEnabled(True)
         self.quick_1080_button.setEnabled(True)
+        self.channel_transcripts_button.setEnabled(True)
         
         if success:
             self.progress_display.add_status(f"MP4 {height}p download completed successfully!")
@@ -418,6 +431,186 @@ class MainWindow(QMainWindow):
         else:
             if "cancelled" not in message.lower():
                 self.statusBar().showMessage("Download failed", 5000)
+                
+    def download_channel_transcripts(self):
+        """Download all transcripts from a channel."""
+        url = self.url_input.get_url()
+        if not url:
+            QMessageBox.warning(self, "Error", "Please enter a channel URL first.")
+            return
+        
+        if self.downloader.is_downloading():
+            QMessageBox.warning(self, "Error", "A download is already in progress.")
+            return
+            
+        if not self.current_url:
+            self.current_url = url
+            
+        self.history_panel.add_url(url)
+        self.save_history()
+
+        from pathlib import Path
+        output_dir = Path(self.settings.get_download_directory())
+        # create a distinct folder based on uploader
+        output_template = str(output_dir / '%(uploader)s_transcripts' / '%(title)s.%(ext)s')
+
+        # the key is writeautomaticsub and writesubtitles
+        options = {
+            'skip_download': True,
+            'writeautomaticsub': True,
+            'writesubtitles': True,
+            'subtitleslangs': ['en'],
+            'outtmpl': output_template,
+        }
+
+        self.progress_display.reset()
+        self.progress_display.add_status(f"Starting channel transcripts download...")
+        
+        self.download_button.setEnabled(False)
+        self.cancel_button.setEnabled(True)
+        self.quick_360_button.setEnabled(False)
+        self.quick_720_button.setEnabled(False)
+        self.quick_1080_button.setEnabled(False)
+        self.channel_transcripts_button.setEnabled(False)
+        
+        # Real-time background sweeping timer to clean transcripts as they download
+        from PyQt6.QtCore import QTimer
+        self.sweeper_timer = QTimer(self)
+        
+        def sweep_transcripts():
+            try:
+                import os, re
+                output_base = Path(self.settings.get_download_directory())
+                for vtt_file in output_base.rglob('*.vtt'):
+                    parent_str = str(vtt_file.parent).lower()
+                    if 'transcript' not in parent_str:
+                        continue
+                    
+                    # Ignore active yt-dlp partial files
+                    if str(vtt_file).endswith('.part') or str(vtt_file).endswith('.ytdl'):
+                        continue
+                    
+                    if str(vtt_file).endswith('orig.vtt'):
+                        try: os.remove(vtt_file)
+                        except: pass
+                        continue
+                        
+                    txt_path = str(vtt_file).replace('.en.vtt', '.txt').replace('.vtt', '.txt')
+                    
+                    try:
+                        with open(vtt_file, 'r', encoding='utf-8') as f:
+                            content = f.read()
+                        
+                        content = re.sub(r'^(WEBVTT|Kind:|Language:|Style:|Region:).*\n?', '', content, flags=re.MULTILINE)
+                        content = re.sub(r'^\d{2}:\d{2}:\d{2}\.\d{3} -->.*$', '', content, flags=re.MULTILINE)
+                        content = re.sub(r'^\d{2}:\d{2}\.\d{3} -->.*$', '', content, flags=re.MULTILINE)
+                        content = re.sub(r'<[^>]+>', '', content)
+                        
+                        # Strip standard and HTML-encoded speaker arrows, and spaces
+                        content = re.sub(r'^(>>|&gt;&gt;)\s*', '', content, flags=re.MULTILINE)
+                        content = content.replace('&nbsp;', ' ')
+                        content = content.replace('&amp;', '&')
+                        content = content.replace('[ __ ]', '___')
+                        
+                        lines = [line.strip() for line in content.split('\n') if line.strip()]
+                        final_lines = []
+                        for i in range(len(lines)):
+                            current = lines[i]
+                            if i + 1 < len(lines) and lines[i+1].startswith(current) and current != lines[i+1]:
+                                continue
+                            if not final_lines or final_lines[-1] != current:
+                                final_lines.append(current)
+                                
+                        with open(txt_path, 'w', encoding='utf-8') as f:
+                            f.write('\n'.join(final_lines))
+                        
+                        os.remove(vtt_file)
+                        self.progress_display.add_status(f"Real-time cleaned: {Path(txt_path).name}")
+                    except Exception:
+                        pass # File likely locked by yt-dlp still downloading it
+            except Exception:
+                pass
+                
+        self.sweeper_timer.timeout.connect(sweep_transcripts)
+        self.sweeper_timer.start(2000)
+
+        success = self.downloader.download(
+            url,
+            options,
+            progress_callback=self._safe_channel_progress_callback,
+            status_callback=self._safe_channel_status_callback,
+            error_callback=self._safe_channel_error_callback,
+            finished_callback=self._safe_channel_finished_callback
+        )
+        
+        if not success:
+            self.sweeper_timer.stop()
+            self.progress_display.add_error("Failed to start download")
+            self.download_button.setEnabled(True)
+            self.cancel_button.setEnabled(False)
+            self.quick_360_button.setEnabled(True)
+            self.quick_720_button.setEnabled(True)
+            self.quick_1080_button.setEnabled(True)
+            self.channel_transcripts_button.setEnabled(True)
+
+    # --- Strongly bound callbacks to prevent PyQt closure Garbage Collection ---
+    def _safe_channel_progress_callback(self, data):
+        try:
+            self.progress_display.update_progress(data)
+        except Exception: pass
+
+    def _safe_channel_status_callback(self, msg):
+        try:
+            self.progress_display.add_status(msg)
+        except Exception: pass
+
+    def _safe_channel_error_callback(self, msg):
+        try:
+            self.progress_display.add_error(msg)
+            QMessageBox.warning(self, "Download Error", msg)
+        except Exception: pass
+
+    def _safe_channel_finished_callback(self, success, msg):
+        try:
+            if hasattr(self, 'sweeper_timer'):
+                self.sweeper_timer.stop()
+            
+            self.progress_display.add_status("Finished channel download.")
+            self.on_channel_transcripts_finished(success, msg)
+        except Exception as e:
+            self.progress_display.add_error(f"Finish crash: {e}")
+            self.on_channel_transcripts_finished(success, msg)
+        
+        # Method refactored out.
+
+    def on_channel_transcripts_finished(self, success: bool, message: str):
+        """Handle channel transcripts download completion."""
+        self.download_button.setEnabled(True)
+        self.cancel_button.setEnabled(False)
+        self.quick_360_button.setEnabled(True)
+        self.quick_720_button.setEnabled(True)
+        self.quick_1080_button.setEnabled(True)
+        self.channel_transcripts_button.setEnabled(True)
+        
+        if success:
+            self.progress_display.add_status("Channel transcripts download completed successfully!")
+            self.statusBar().showMessage("Channel transcripts download completed", 5000)
+            QMessageBox.information(self, "Success", "Channel transcripts download completed successfully!")
+            if self.current_url:
+                try:
+                    info = self.downloader.get_video_info(self.current_url)
+                    if info:
+                        title = info.get('title', 'Unknown')
+                        self.history_panel.add_url(self.current_url, title)
+                    else:
+                        self.history_panel.add_url(self.current_url)
+                    self.save_history()
+                except:
+                    self.history_panel.add_url(self.current_url)
+                    self.save_history()
+        else:
+            if "cancelled" not in message.lower():
+                self.statusBar().showMessage("Download failed", 5000)
     
     def on_download_finished(self, success: bool, message: str):
         """Handle download completion."""
@@ -426,6 +619,7 @@ class MainWindow(QMainWindow):
         self.quick_360_button.setEnabled(True)
         self.quick_720_button.setEnabled(True)
         self.quick_1080_button.setEnabled(True)
+        self.channel_transcripts_button.setEnabled(True)
         
         if success:
             self.progress_display.add_status("Download completed successfully!")
